@@ -2,156 +2,126 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AR Logo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Múa Lễ Hội Ấm Áp</title>
   <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
   <style>
-    body { margin: 0; overflow: hidden; font-family: sans-serif; }
-    #start { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; background: #111; }
-    button { font-size: 18px; padding: 14px 24px; border: 0; border-radius: 30px; background: #fff; color: #111; }
-    #bar { position: fixed; bottom: 20px; left: 0; right: 0; z-index: 9; display: none; gap: 12px; justify-content: center; }
+    html, body { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+    #start { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; background: #111; color: #fff; font-size: 20px; text-align: center; }
+    /* Video phủ kín màn hình */
+    #full { position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 5; display: none; pointer-events: none; }
+    /* Giữ thẻ video "tồn tại" để iPhone vẫn giải mã khung hình */
+    #myVideo { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   </style>
 </head>
 <body>
-  <div id="start"><button id="startBtn">Bấm để bắt đầu quét</button></div>
-  <div id="bar">
-    <button id="soundBtn">Bật tiếng</button>
-    <button id="resetBtn">Quét lại</button>
-  </div>
+  <div id="start">Chạm vào màn hình để bắt đầu</div>
+  <video id="myVideo" src="./video.mp4" loop playsinline webkit-playsinline preload="auto"></video>
+  <canvas id="full"></canvas>
 
-  <video id="myVideo" src="./video.mp4" loop muted playsinline preload="auto" style="display:none"></video>
-
-  <a-scene mindar-image="imageTargetSrc: ./targets.mind; maxTrack: 1; autoStart: false"
+  <a-scene mindar-image="imageTargetSrc: ./targets.mind; maxTrack: 1; autoStart: false; uiScanning: no; uiLoading: no"
            color-space="sRGB" renderer="colorManagement: true, alpha: true"
-           vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+           vr-mode-ui="enabled: false" xr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
     <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
     <a-entity id="anchor" mindar-image-target="targetIndex: 0"></a-entity>
-    <a-entity ar-hold></a-entity>
   </a-scene>
 
 <script>
-// ===== Chỉnh độ tách nền đen tại đây =====
+// ===== Chỉnh tại đây =====
 const KEY_LOW = 0.05;   // tối hơn mức này: trong suốt hoàn toàn
 const KEY_HIGH = 0.30;  // sáng hơn mức này: hiện rõ hoàn toàn
-const VIDEO_SCALE = 1;  // 1 = video rộng bằng logo
+const FIT = 'cover';    // 'cover' = kín màn hình (có thể cắt mép), 'contain' = thấy trọn video
 
 const video = document.querySelector('#myVideo');
+const canvas = document.querySelector('#full');
+const startEl = document.querySelector('#start');
+const scene = document.querySelector('a-scene');
 const anchorEl = document.querySelector('#anchor');
+canvas.style.objectFit = FIT;
 
-// ----- Cảm biến xoay của điện thoại -----
-let deviceData = null;
-window.addEventListener('deviceorientation', e => { if (e.alpha !== null) deviceData = e; });
+// ----- Vẽ video toàn màn hình, tách nền đen -----
+const gl = canvas.getContext('webgl', { premultipliedAlpha: false, alpha: true });
 
-function getDeviceQuat(out) {
-  if (!deviceData) return out.identity();
-  const rad = THREE.MathUtils.degToRad;
-  const angle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-  const euler = new THREE.Euler(rad(deviceData.beta), rad(deviceData.alpha), -rad(deviceData.gamma), 'YXZ');
-  out.setFromEuler(euler);
-  out.multiply(new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2));
-  out.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -rad(angle)));
-  return out;
+function compile(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  return shader;
 }
 
-// ----- Hiện video và giữ lại khi rời logo -----
-AFRAME.registerComponent('ar-hold', {
-  init() {
-    const texture = new THREE.VideoTexture(video);
-    texture.minFilter = THREE.LinearFilter;
+const program = gl.createProgram();
+gl.attachShader(program, compile(gl.VERTEX_SHADER, `
+  attribute vec2 p; varying vec2 uv;
+  void main() { uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }`));
+gl.attachShader(program, compile(gl.FRAGMENT_SHADER, `
+  precision mediump float;
+  uniform sampler2D map; uniform float low; uniform float high; varying vec2 uv;
+  void main() {
+    vec4 tex = texture2D(map, uv);
+    float light = max(tex.r, max(tex.g, tex.b));
+    gl_FragColor = vec4(tex.rgb, smoothstep(low, high, light));
+  }`));
+gl.linkProgram(program);
+gl.useProgram(program);
 
-    const material = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      uniforms: { map: { value: texture }, low: { value: KEY_LOW }, high: { value: KEY_HIGH } },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: `
-        uniform sampler2D map; uniform float low; uniform float high; varying vec2 vUv;
-        void main() {
-          vec4 tex = texture2D(map, vUv);
-          float light = max(tex.r, max(tex.g, tex.b));
-          gl_FragColor = vec4(tex.rgb, smoothstep(low, high, light));
-        }`
-    });
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const p = gl.getAttribLocation(program, 'p');
+gl.enableVertexAttribArray(p);
+gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+gl.uniform1f(gl.getUniformLocation(program, 'low'), KEY_LOW);
+gl.uniform1f(gl.getUniformLocation(program, 'high'), KEY_HIGH);
 
-    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-    this.mesh.visible = false;
-    this.el.object3D.add(this.mesh);
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    this.pos = new THREE.Vector3();
-    this.quat = new THREE.Quaternion();
-    this.scale = new THREE.Vector3();
-    this.device = new THREE.Quaternion();
-    this.worldPos = new THREE.Vector3();
-    this.worldQuat = new THREE.Quaternion();
-    this.locked = false;
-  },
-
-  tick() {
-    const anchor = anchorEl.object3D;
-    const ratio = video.videoWidth ? video.videoHeight / video.videoWidth : 1;
-    getDeviceQuat(this.device);
-
-    if (anchor.visible) {
-      // Đang thấy logo: video bám theo logo, đồng thời ghi nhớ vị trí
-      anchor.matrix.decompose(this.pos, this.quat, this.scale);
-      this.worldPos.copy(this.pos).applyQuaternion(this.device);
-      this.worldQuat.copy(this.device).multiply(this.quat);
-      this.locked = true;
-      this.mesh.visible = true;
-    } else if (this.locked) {
-      // Mất logo: giữ video theo hướng cũ, bù lại chuyển động xoay của điện thoại
-      const inverse = this.device.clone().invert();
-      this.pos.copy(this.worldPos).applyQuaternion(inverse);
-      this.quat.copy(inverse).multiply(this.worldQuat);
-    } else {
-      return;
-    }
-
-    this.mesh.position.copy(this.pos);
-    this.mesh.quaternion.copy(this.quat);
-    this.mesh.scale.set(this.scale.x * VIDEO_SCALE, this.scale.x * ratio * VIDEO_SCALE, 1);
-  },
-
-  reset() {
-    this.locked = false;
-    this.mesh.visible = false;
-    video.pause();
-    video.currentTime = 0;
+function draw() {
+  requestAnimationFrame(draw);
+  if (video.readyState < 2) return;
+  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    gl.viewport(0, 0, canvas.width, canvas.height);
   }
-});
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
 
-const scene = document.querySelector('a-scene');
+// ----- Quét được 1 lần -> phát toàn màn hình và giữ luôn -----
+let found = false;
 
 anchorEl.addEventListener('targetFound', () => {
-  video.play();
-  document.querySelector('#bar').style.display = 'flex';
+  if (found) return;
+  found = true;
+  video.currentTime = 0;
+  // Nếu máy chặn tiếng tự phát thì chạm màn hình 1 lần là có tiếng
+  video.play().catch(() => {});
+  canvas.style.display = 'block';
+  draw();
+  // Ngừng dò logo cho đỡ nóng máy, camera vẫn chạy phía sau
+  scene.systems['mindar-image-system'].pause(true);
 });
 
-document.querySelector('#startBtn').addEventListener('click', async () => {
-  // iPhone chỉ cho phép video và cảm biến sau khi người dùng bấm
-  video.play().then(() => { if (!anchorEl.object3D.visible) video.pause(); }).catch(() => {});
-  if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
-    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
-  }
+// Chạm đầu tiên: mở khóa âm thanh (bắt buộc trên iPhone) và mở camera
+startEl.addEventListener('click', () => {
+  video.muted = false;
+  const unlock = video.play();
+  video.pause();
+  if (unlock) unlock.catch(() => {});
+  startEl.style.display = 'none';
   const start = () => scene.systems['mindar-image-system'].start();
   scene.hasLoaded ? start() : scene.addEventListener('loaded', start, { once: true });
-  document.querySelector('#start').style.display = 'none';
 });
+
+// Video bị dừng (khóa máy, chuyển ứng dụng) thì phát tiếp
+function resume() { if (found && video.paused) video.play().catch(() => {}); }
+document.addEventListener('click', resume);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
 
 scene.addEventListener('arError', () => alert('Không mở được camera. Hãy mở bằng link https và cho phép quyền camera.'));
-
-document.querySelector('#soundBtn').addEventListener('click', e => {
-  video.muted = !video.muted;
-  e.target.textContent = video.muted ? 'Bật tiếng' : 'Tắt tiếng';
-});
-
-document.querySelector('#resetBtn').addEventListener('click', () => {
-  document.querySelector('[ar-hold]').components['ar-hold'].reset();
-});
 </script>
 </body>
 </html>
